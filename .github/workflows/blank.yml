@@ -1,36 +1,218 @@
-# This is a basic workflow to help you get started with Actions
+name: RDP (Tailscale)
 
-name: CI
-
-# Controls when the workflow will run
 on:
-  # Triggers the workflow on push or pull request events but only for the "main" branch
-  push:
-    branches: [ "main" ]
-  pull_request:
-    branches: [ "main" ]
-
-  # Allows you to run this workflow manually from the Actions tab
   workflow_dispatch:
+    inputs:
+      install_anydesk:
+        description: "Install AnyDesk and print ID?"
+        type: boolean
+        default: false
 
-# A workflow run is made up of one or more jobs that can run sequentially or in parallel
+permissions:
+  contents: read
+
 jobs:
-  # This workflow contains a single job called "build"
-  build:
-    # The type of runner that the job will run on
-    runs-on: ubuntu-latest
+  windows-rdp:
+    runs-on: windows-latest
+    timeout-minutes: 360
 
-    # Steps represent a sequence of tasks that will be executed as part of the job
     steps:
-      # Checks-out your repository under $GITHUB_WORKSPACE, so your job can access it
-      - uses: actions/checkout@v4
-
-      # Runs a single command using the runners shell
-      - name: Run a one-line script
-        run: echo Hello, world!
-
-      # Runs a set of commands using the runners shell
-      - name: Run a multi-line script
+      - name: Configure RDP & Firewall (NLA Enabled)
         run: |
-          echo Add other actions to build,
-          echo test, and deploy your project.
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name "fDenyTSConnections" -Value 0 -Force
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "UserAuthentication" -Value 1 -Force
+
+          netsh advfirewall firewall delete rule name="RDP-Tailscale" 2>$null
+          netsh advfirewall firewall add rule name="RDP-Tailscale" dir=in action=allow protocol=TCP localport=3389
+          Restart-Service -Name TermService -Force
+
+      - name: Set RDP User Password
+        env:
+          RDP_PASSWORD: ${{ secrets.RDP_PASSWORD }}
+        run: |
+          if (-not $env:RDP_PASSWORD) { Write-Error "Missing RDP_PASSWORD secret."; exit 1 }
+          $securePass = ConvertTo-SecureString $env:RDP_PASSWORD -AsPlainText -Force
+          Set-LocalUser -Name "runneradmin" -Password $securePass
+          Add-LocalGroupMember -Group "Remote Desktop Users" -Member "runneradmin" -ErrorAction SilentlyContinue
+
+      - name: Create NUMBERS.txt & Apply Anti-Sleep
+        run: |
+          powercfg -change -monitor-timeout-ac 0
+          powercfg -change -standby-timeout-ac 0
+          powercfg -h off
+
+          $desktopPath = "C:\Users\Public\Desktop"
+          if (-not (Test-Path $desktopPath)) { New-Item -Path $desktopPath -ItemType Directory -Force | Out-Null }
+          New-Item -Path "$desktopPath\NUMBERS.txt" -ItemType File -Force | Out-Null
+
+      - name: Install Browser Extensions & Policies
+        run: |
+          $chromePath = "HKLM:\SOFTWARE\Policies\Google\Chrome"
+          New-Item -Path $chromePath -Force | Out-Null
+          New-ItemProperty -Path $chromePath -Name "DefaultGeolocationSetting" -Value 2 -PropertyType DWORD -Force | Out-Null
+          New-ItemProperty -Path $chromePath -Name "PasswordManagerEnabled" -Value 1 -PropertyType DWORD -Force | Out-Null
+
+          $passBlockPath = "$chromePath\PasswordManagerBlocklist"
+          New-Item -Path $passBlockPath -Force | Out-Null
+          New-ItemProperty -Path $passBlockPath -Name "1" -Value "instarem.com" -PropertyType String -Force | Out-Null
+          New-ItemProperty -Path $passBlockPath -Name "2" -Value "*.instarem.com" -PropertyType String -Force | Out-Null
+
+          $extensionPath = "$chromePath\ExtensionInstallForcelist"
+          New-Item -Path $extensionPath -Force | Out-Null
+          New-ItemProperty -Path $extensionPath -Name "1" -Value "lfkgcfakbpblpflbjanpoaipofoodnen;https://clients2.google.com/service/update2/crx" -PropertyType String -Force | Out-Null
+          New-ItemProperty -Path $extensionPath -Name "2" -Value "majdfhpaihoncoakbjgbdhglocklcgno;https://clients2.google.com/service/update2/crx" -PropertyType String -Force | Out-Null
+          New-ItemProperty -Path $extensionPath -Name "3" -Value "eppiocemhmnlbhjplcgkofciiegomcon;https://clients2.google.com/service/update2/crx" -PropertyType String -Force | Out-Null
+          New-ItemProperty -Path $extensionPath -Name "4" -Value "jaoafpkngncfpfggjefnekilbkcpjdgp;https://clients2.google.com/service/update2/crx" -PropertyType String -Force | Out-Null
+          New-ItemProperty -Path $extensionPath -Name "5" -Value "bjilljlpencdcpihofiobpnfgcakfdbe;https://clients2.google.com/service/update2/crx" -PropertyType String -Force | Out-Null
+          New-ItemProperty -Path $extensionPath -Name "6" -Value "ngigoeagdgecjjbmielklflkmnlnddop;https://clients2.google.com/service/update2/crx" -PropertyType String -Force | Out-Null
+          New-ItemProperty -Path $extensionPath -Name "7" -Value "gkojfkhlekighikafcpjkiklfbnlmeio;https://clients2.google.com/service/update2/crx" -PropertyType String -Force | Out-Null
+          New-ItemProperty -Path $extensionPath -Name "8" -Value "pekcnopmdcbjdgmpnpkndppflpldnkkp;https://clients2.google.com/service/update2/crx" -PropertyType String -Force | Out-Null
+
+          $edgePath = "HKLM:\SOFTWARE\Policies\Microsoft\Edge\ExtensionInstallForcelist"
+          New-Item -Path $edgePath -Force | Out-Null
+          New-ItemProperty -Path $edgePath -Name "1" -Value "pciakllldcajllepkbbihkmfkikheffb;https://edge.microsoft.com/extensionwebstorebase/v1/crx" -PropertyType String -Force | Out-Null
+          New-ItemProperty -Path $edgePath -Name "2" -Value "gmgoamodcdcjnbaobigkjelfplakmdhh;https://edge.microsoft.com/extensionwebstorebase/v1/crx" -PropertyType String -Force | Out-Null
+
+      - name: Set Default Zoom (Chrome 75%, Firefox 75%, Edge 50%)
+        shell: pwsh
+        run: |
+          # --- 1. Firefox Default Zoom: 75% ---
+          $firefoxDir = "C:\Program Files\Mozilla Firefox"
+          $prefsDir = "$firefoxDir\defaults\pref"
+          if (Test-Path $firefoxDir) {
+              New-Item -Path $prefsDir -ItemType Directory -Force | Out-Null
+              @'
+          pref("general.config.filename", "firefox.cfg");
+          pref("general.config.obscure_value", 0);
+          '@ | Set-Content -Path "$prefsDir\autoconfig.js" -Encoding ASCII
+
+              @'
+          //
+          lockPref("toolkit.zoomManager.zoomValues", ".3,.5,.67,.75,.8,.9,1,1.1,1.2,1.33,1.5,1.7,2,2.4,3");
+          defaultPref("layout.css.devPixelsPerPx", "0.75");
+          '@ | Set-Content -Path "$firefoxDir\firefox.cfg" -Encoding ASCII
+              Write-Host "Firefox default zoom set to 75%."
+          }
+
+          # --- 2. Chrome Default Zoom: 75% (Zoom Factor = -1.57788) ---
+          $chromeUserData = "C:\Users\runneradmin\AppData\Local\Google\Chrome\User Data\Default"
+          New-Item -Path $chromeUserData -ItemType Directory -Force | Out-Null
+          $chromePrefsPath = "$chromeUserData\Preferences"
+          $chromePrefs = @{
+              partition = @{
+                  default_zoom_level = @{
+                      x = -1.5778829311823857
+                  }
+              }
+          }
+          $chromePrefs | ConvertTo-Json -Depth 5 | Set-Content -Path $chromePrefsPath -Encoding UTF8
+          Write-Host "Chrome default zoom set to 75%."
+
+          # --- 3. Edge Default Zoom: 50% (Zoom Factor = -3.80178) ---
+          $edgeUserData = "C:\Users\runneradmin\AppData\Local\Microsoft\Edge\User Data\Default"
+          New-Item -Path $edgeUserData -ItemType Directory -Force | Out-Null
+          $edgePrefsPath = "$edgeUserData\Preferences"
+          $edgePrefs = @{
+              partition = @{
+                  default_zoom_level = @{
+                      x = -3.8017840169239308
+                  }
+              }
+          }
+          $edgePrefs | ConvertTo-Json -Depth 5 | Set-Content -Path $edgePrefsPath -Encoding UTF8
+          Write-Host "Edge default zoom set to 50%."
+
+      - name: Install Macro Recorder & Move gg in.mcr
+        shell: pwsh
+        env:
+          MACRO_SERIAL: ${{ secrets.MACRO_SERIAL }}
+        run: |
+          $desktopPath = "C:\Users\Public\Desktop"
+          $rarPath = "$desktopPath\ahmad.rar"
+          $extractPath = "$desktopPath\ahmad_extracted"
+          $directUrl = "https://drive.usercontent.google.com/download?id=1ADfqyxHUGgvlrgPJQA1weJ7pRiTM47wm&export=download&authuser=0"
+
+          Invoke-WebRequest -Uri $directUrl -OutFile $rarPath
+          if (Test-Path $rarPath) { & "C:\Program Files\7-Zip\7z.exe" x $rarPath -o"$extractPath" -y }
+
+          $installerPath = "$extractPath\MacroRecorderSetup.exe"
+          if (Test-Path $installerPath) {
+              Start-Process -FilePath $installerPath -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -Wait
+          }
+
+          $regPath = "HKCU:\SOFTWARE\Jitbit\Macro Recorder"
+          New-Item -Path $regPath -Force | Out-Null
+          New-ItemProperty -Path $regPath -Name "Email" -Value "1" -PropertyType String -Force | Out-Null
+          if ($env:MACRO_SERIAL) {
+              New-ItemProperty -Path $regPath -Name "Code" -Value $env:MACRO_SERIAL -PropertyType String -Force | Out-Null
+          }
+          New-ItemProperty -Path $regPath -Name "AbortPlayKey" -Value 113 -PropertyType DWORD -Force | Out-Null
+          New-ItemProperty -Path $regPath -Name "AbortPlayKeyMod" -Value 0 -PropertyType DWORD -Force | Out-Null
+          New-ItemProperty -Path $regPath -Name "PausePlayKey" -Value 112 -PropertyType DWORD -Force | Out-Null
+          New-ItemProperty -Path $regPath -Name "PausePlayKeyMod" -Value 0 -PropertyType DWORD -Force | Out-Null
+          New-ItemProperty -Path $regPath -Name "NumberOfPlaybacks" -Value 0 -PropertyType DWORD -Force | Out-Null
+
+          $targetFile = "$extractPath\gg in.mcr"
+          if (Test-Path $targetFile) {
+              Move-Item -Path $targetFile -Destination $desktopPath -Force
+          }
+
+          $exePath = "C:\Program Files (x86)\MacroRecorder\MacroRecorder.exe"
+          if (-not (Test-Path $exePath)) { $exePath = "C:\Program Files\MacroRecorder\MacroRecorder.exe" }
+          New-Item -Path "Registry::HKEY_CLASSES_ROOT\.mcr" -Force | Out-Null
+          Set-ItemProperty -Path "Registry::HKEY_CLASSES_ROOT\.mcr" -Name "(Default)" -Value "MacroRecorderFile" -Force
+          New-Item -Path "Registry::HKEY_CLASSES_ROOT\MacroRecorderFile\DefaultIcon" -Force | Out-Null
+          Set-ItemProperty -Path "Registry::HKEY_CLASSES_ROOT\MacroRecorderFile\DefaultIcon" -Name "(Default)" -Value "`"$exePath`",0" -Force
+          New-Item -Path "Registry::HKEY_CLASSES_ROOT\MacroRecorderFile\shell\open\command" -Force | Out-Null
+          Set-ItemProperty -Path "Registry::HKEY_CLASSES_ROOT\MacroRecorderFile\shell\open\command" -Name "(Default)" -Value "`"$exePath`" `"%1`"" -Force
+
+      - name: Install AnyDesk (Optional)
+        if: ${{ inputs.install_anydesk }}
+        shell: pwsh
+        env:
+          ANYDESK_PASSWORD: ${{ secrets.ANYDESK_PASSWORD }}
+        run: |
+          if (-not $env:ANYDESK_PASSWORD) { Write-Error "Missing ANYDESK_PASSWORD secret."; exit 1 }
+          $anydeskPath = "$env:TEMP\AnyDesk.exe"
+          Invoke-WebRequest -Uri "https://download.anydesk.com/AnyDesk.exe" -OutFile $anydeskPath
+          Start-Process -FilePath $anydeskPath -ArgumentList "--install", "C:\AnyDesk", "--silent", "--create-desktop-icon" -Wait
+          Start-Sleep -Seconds 10
+          $env:ANYDESK_PASSWORD | & "C:\AnyDesk\AnyDesk.exe" --set-password
+          $anydeskId = (& "C:\AnyDesk\AnyDesk.exe" --get-id | Out-String).Trim()
+          "ANYDESK_ID=$anydeskId" >> $env:GITHUB_ENV
+
+      - name: Install & Connect Tailscale
+        env:
+          TS_AUTHKEY: ${{ secrets.AMJAD_SECRET }}
+        run: |
+          $installerPath = "$env:TEMP\tailscale.msi"
+          Invoke-WebRequest -Uri "https://pkgs.tailscale.com/stable/tailscale-setup-1.82.0-amd64.msi" -OutFile $installerPath
+          Start-Process msiexec.exe -ArgumentList "/i", "`"$installerPath`"", "/quiet", "/norestart" -Wait
+          Remove-Item $installerPath -Force
+
+          & "$env:ProgramFiles\Tailscale\tailscale.exe" up --authkey=$env:TS_AUTHKEY --hostname=rdp-${{ github.run_number }} --accept-routes
+          $tsIP = $null
+          for ($r = 0; $r -lt 10 -and -not $tsIP; $r++) {
+              $tsIP = (& "$env:ProgramFiles\Tailscale\tailscale.exe" ip -4 | Select-Object -First 1)
+              if ($tsIP) { $tsIP = $tsIP.Trim() } else { Start-Sleep -Seconds 5 }
+          }
+          if (-not $tsIP) { Write-Error "Tailscale IP not assigned."; exit 1 }
+          "TAILSCALE_IP=$tsIP" >> $env:GITHUB_ENV
+
+      - name: Show Connection Info & Keep Alive
+        shell: pwsh
+        run: |
+          Write-Host "=== CONNECTION INFO ==="
+          Write-Host "RDP Address: $env:TAILSCALE_IP"
+          Write-Host "RDP Username: runneradmin"
+          Write-Host "RDP Password: (stored in RDP_PASSWORD secret)"
+          if ($env:ANYDESK_ID) {
+              Write-Host "AnyDesk ID: $env:ANYDESK_ID"
+              Write-Host "AnyDesk Pass: (stored in ANYDESK_PASSWORD secret)"
+          }
+          Write-Host "======================="
+
+          for ($i = 0; $i -lt 70; $i++) {
+              Write-Host "[$(Get-Date)] Session Active"
+              Start-Sleep -Seconds 300
+          }
